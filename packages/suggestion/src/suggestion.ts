@@ -6,13 +6,33 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view'
 
 import { findSuggestionMatch as defaultFindSuggestionMatch } from './findSuggestionMatch.js'
 
+export interface SuggestionPluginStateActive {
+  active: true
+  range: Range
+  query: string
+  text: string
+  composing: boolean
+  decorationId: string
+}
+
+export interface SuggestionPluginStateInactive {
+  active: false
+  range: Range
+  query: null
+  text: null
+  composing: boolean
+  decorationId: null
+}
+
+export type SuggestionPluginState = SuggestionPluginStateActive | SuggestionPluginStateInactive
+
 export interface SuggestionOptions<I = any, TSelected = any> {
   /**
    * The plugin key for the suggestion plugin.
    * @default 'suggestion'
    * @example 'mention'
    */
-  pluginKey?: PluginKey
+  pluginKey?: PluginKey<SuggestionPluginState>
 
   /**
    * A function that returns a boolean to indicate if the suggestion should be active.
@@ -198,7 +218,7 @@ export interface SuggestionKeyDownProps {
   range: Range
 }
 
-export const SuggestionPluginKey = new PluginKey('suggestion')
+export const SuggestionPluginKey = new PluginKey<SuggestionPluginState>('suggestion')
 
 /**
  * This utility allows you to create suggestions.
@@ -258,7 +278,7 @@ export function Suggestion<I = any, TSelected = any>({
     }
   }
   // small helper used internally by the view to dispatch an exit
-  function dispatchExit(view: EditorView, pluginKeyRef: PluginKey) {
+  function dispatchExit(view: EditorView, pluginKeyRef: PluginKey<SuggestionPluginState>) {
     try {
       const state = pluginKey.getState(view.state)
       const decorationNode = state?.decorationId
@@ -269,8 +289,8 @@ export function Suggestion<I = any, TSelected = any>({
         // @ts-ignore editor is available in closure
         editor,
         range: state?.range || { from: 0, to: 0 },
-        query: state?.query || null,
-        text: state?.text || null,
+        query: (state?.query as any) || null,
+        text: (state?.text as any) || null,
         items: [],
         command: commandProps => {
           return command({ editor, range: state?.range || { from: 0, to: 0 }, props: commandProps as any })
@@ -289,14 +309,14 @@ export function Suggestion<I = any, TSelected = any>({
     view.dispatch(tr)
   }
 
-  const plugin: Plugin<any> = new Plugin({
+  const plugin: Plugin<SuggestionPluginState> = new Plugin<SuggestionPluginState>({
     key: pluginKey,
 
     view() {
       return {
         update: async (view, prevState) => {
-          const prev = this.key?.getState(prevState)
-          const next = this.key?.getState(view.state)
+          const prev = pluginKey.getState(prevState)!
+          const next = pluginKey.getState(view.state)!
 
           // See how the state changed
           const moved = prev.active && next.active && prev.range.from !== next.range.from
@@ -319,8 +339,8 @@ export function Suggestion<I = any, TSelected = any>({
           props = {
             editor,
             range: state.range,
-            query: state.query,
-            text: state.text,
+            query: state.query!,
+            text: state.text!,
             items: [],
             command: commandProps => {
               return command({
@@ -344,7 +364,7 @@ export function Suggestion<I = any, TSelected = any>({
           if (handleChange || handleStart) {
             props.items = await items({
               editor,
-              query: state.query,
+              query: state.query!,
             })
           }
 
@@ -374,14 +394,7 @@ export function Suggestion<I = any, TSelected = any>({
     state: {
       // Initialize the plugin's internal state.
       init() {
-        const state: {
-          active: boolean
-          range: Range
-          query: null | string
-          text: null | string
-          composing: boolean
-          decorationId?: string | null
-        } = {
+        const state: SuggestionPluginState = {
           active: false,
           range: {
             from: 0,
@@ -390,6 +403,7 @@ export function Suggestion<I = any, TSelected = any>({
           query: null,
           text: null,
           composing: false,
+          decorationId: null,
         }
 
         return state
@@ -415,7 +429,7 @@ export function Suggestion<I = any, TSelected = any>({
           next.query = null
           next.text = null
 
-          return next
+          return next as SuggestionPluginState
         }
 
         next.composing = composing
@@ -478,16 +492,16 @@ export function Suggestion<I = any, TSelected = any>({
           next.text = null
         }
 
-        return next
+        return next as SuggestionPluginState
       },
     },
 
     props: {
       // Call the keydown hook if suggestion is active.
       handleKeyDown(view, event) {
-        const { active, range } = plugin.getState(view.state)
+        const pluginState = plugin.getState(view.state)!
 
-        if (!active) {
+        if (!pluginState.active) {
           return false
         }
 
@@ -496,17 +510,18 @@ export function Suggestion<I = any, TSelected = any>({
         // and deterministic way to exit the suggestion without altering the
         // document (avoids transaction mapping/mismatch issues).
         if (event.key === 'Escape' || event.key === 'Esc') {
-          const state = plugin.getState(view.state)
           const cachedNode = props?.decorationNode ?? null
           const decorationNode =
             cachedNode ??
-            (state?.decorationId ? view.dom.querySelector(`[data-decoration-id="${state.decorationId}"]`) : null)
+            (pluginState.decorationId
+              ? view.dom.querySelector(`[data-decoration-id="${pluginState.decorationId}"]`)
+              : null)
 
           // Give the consumer a chance to handle Escape via onKeyDown first.
           // If the consumer returns `true` we assume they handled the event and
           // we won't call onExit/dispatchExit so they can both prevent
           // propagation and decide whether to close the suggestion themselves.
-          const handledByKeyDown = renderer?.onKeyDown?.({ view, event, range: state.range }) || false
+          const handledByKeyDown = renderer?.onKeyDown?.({ view, event, range: pluginState.range }) || false
 
           if (handledByKeyDown) {
             return true
@@ -514,12 +529,12 @@ export function Suggestion<I = any, TSelected = any>({
 
           const exitProps: SuggestionProps = {
             editor,
-            range: state.range,
-            query: state.query,
-            text: state.text,
+            range: pluginState.range,
+            query: pluginState.query,
+            text: pluginState.text,
             items: [],
             command: commandProps => {
-              return command({ editor, range: state.range, props: commandProps as any })
+              return command({ editor, range: pluginState.range, props: commandProps as any })
             },
             decorationNode,
             // If we have a cached decoration node, use it for the clientRect
@@ -540,19 +555,21 @@ export function Suggestion<I = any, TSelected = any>({
           return true
         }
 
-        const handled = renderer?.onKeyDown?.({ view, event, range }) || false
+        const handled = renderer?.onKeyDown?.({ view, event, range: pluginState.range }) || false
         return handled
       },
 
       // Setup decorator on the currently active suggestion.
       decorations(state) {
-        const { active, range, decorationId, query } = plugin.getState(state)
+        const pluginState = plugin.getState(state)!
 
-        if (!active) {
+        if (!pluginState.active) {
           return null
         }
 
-        const isEmpty = !query?.length
+        const { range, decorationId, query } = pluginState
+
+        const isEmpty = !query.length
         const classNames = [decorationClass]
 
         if (isEmpty) {
@@ -579,7 +596,7 @@ export function Suggestion<I = any, TSelected = any>({
  * transaction. This is the safe, recommended API to remove suggestion
  * decorations without touching the document or causing mapping errors.
  */
-export function exitSuggestion(view: EditorView, pluginKeyRef: PluginKey = SuggestionPluginKey) {
+export function exitSuggestion(view: EditorView, pluginKeyRef: PluginKey<SuggestionPluginState> = SuggestionPluginKey) {
   const tr = view.state.tr.setMeta(pluginKeyRef, { exit: true })
   view.dispatch(tr)
 }
